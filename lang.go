@@ -34,6 +34,12 @@ type texts struct {
 	breakNow                       string
 
 	sec, min, hour, hourMin string // number formats for durations
+
+	bedTitle, bedCaption   string // bedCaption: bedtime, wake-up
+	lateTitle, lateCaption string // lateCaption: wake-up, bedtime, short snooze
+	goToBed, snoozeUntil   string // snoozeUntil: clock time
+	trayBed, trayLate      string // bedtime; bedtime, time until wake-up
+	menuSchedule           string // bedtime, wake-up
 }
 
 // moveText is what the warm-up says next to the mannequin: what the move is
@@ -78,6 +84,15 @@ var russian = texts{
 	min:          "%d мин",
 	hour:         "%d ч",
 	hourMin:      "%d ч %02d мин",
+	bedTitle:     "Скоро отбой",
+	bedCaption:   "до отбоя в %s. Подъём в %s: закругляйся и выключай.",
+	lateTitle:    "Пора спать",
+	lateCaption:  "сна до подъёма в %s, если лечь сейчас. Отбой был в %s, отложить можно только на %s.",
+	goToBed:      "Иду спать",
+	snoozeUntil:  "Отложить до %s",
+	trayBed:      "отбой в %s",
+	trayLate:     "отбой был в %s, до подъёма %s",
+	menuSchedule: "Отбой в %s, подъём в %s",
 }
 
 var english = texts{
@@ -118,6 +133,15 @@ var english = texts{
 	min:          "%d min",
 	hour:         "%d h",
 	hourMin:      "%d h %02d min",
+	bedTitle:     "Bedtime soon",
+	bedCaption:   "to bedtime at %s. Up at %s: time to wrap up.",
+	lateTitle:    "Time to sleep",
+	lateCaption:  "of sleep before getting up at %s, if you go now. Bedtime was %s; only a %s snooze is left.",
+	goToBed:      "Going to bed",
+	snoozeUntil:  "Snooze until %s",
+	trayBed:      "bedtime at %s",
+	trayLate:     "bedtime was %s, %s until getting up",
+	menuSchedule: "Bedtime %s, wake-up %s",
 }
 
 // t is the language in use, set once at startup.

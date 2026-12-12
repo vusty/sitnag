@@ -4,6 +4,7 @@
 package win
 
 import (
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -16,6 +17,7 @@ var (
 	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
 	gdiplus  = windows.NewLazySystemDLL("gdiplus.dll")
 	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
+	wtsapi32 = windows.NewLazySystemDLL("wtsapi32.dll")
 
 	procGetLastInputInfo       = user32.NewProc("GetLastInputInfo")
 	procMessageBeep            = user32.NewProc("MessageBeep")
@@ -56,6 +58,11 @@ var (
 	procSetTextColor           = gdi32.NewProc("SetTextColor")
 
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
+
+	procRegisterPowerSettingNotification = user32.NewProc("RegisterPowerSettingNotification")
+	procLockWorkStation                  = user32.NewProc("LockWorkStation")
+	procRtlMoveMemory                    = kernel32.NewProc("RtlMoveMemory")
+	procWTSRegisterSessionNotification   = wtsapi32.NewProc("WTSRegisterSessionNotification")
 )
 
 type lastInputInfo struct {
@@ -74,6 +81,27 @@ func Idle() time.Duration {
 	// Both are GetTickCount readings; unsigned subtraction survives the wrap
 	// every 49.7 days.
 	return time.Duration(uint32(now)-lii.time) * time.Millisecond
+}
+
+// What the window has heard from Windows about the screen. Both start as "at
+// the screen": the tool starts at logon, and a notification that never comes
+// must not hide the reminder for good.
+var locked, dark atomic.Bool
+
+// Present says whether someone is at the screen: the session is unlocked and
+// the display is lit. A film keeps the display lit without a key pressed, and
+// an empty room lets it go dark after the power plan's timeout. It follows the
+// window's notifications, so it means nothing before Open.
+func Present() bool {
+	return !locked.Load() && !dark.Load()
+}
+
+// Lock locks the screen, as Win+L does.
+func Lock() error {
+	if r, _, err := procLockWorkStation.Call(); r == 0 {
+		return err
+	}
+	return nil
 }
 
 // Sound picks one of the system sounds.

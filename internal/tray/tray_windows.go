@@ -1,6 +1,6 @@
 // Package tray puts sitnag in the notification area: a chair, a tooltip and
 // a menu line with how long you have been sitting, a way to start the warm-up
-// early, and a way to quit.
+// early, a line on the bedtime if one is set, and a way to quit.
 package tray
 
 import (
@@ -39,6 +39,9 @@ type Options struct {
 	OnReady func()
 	// OnQuit runs after the tray closes.
 	OnQuit func()
+	// Info is a line under the warm-up item that only informs, such as the
+	// bedtime; empty leaves it out.
+	Info string
 }
 
 var (
@@ -88,6 +91,10 @@ func ready(o Options) {
 	item.Disable()
 	breakNow := systray.AddMenuItem(o.BreakNow, "")
 	systray.AddSeparator()
+	if o.Info != "" {
+		systray.AddMenuItem(o.Info, "").Disable()
+		systray.AddSeparator()
+	}
 	quit := systray.AddMenuItem(o.Quit, "")
 
 	mu.Lock()

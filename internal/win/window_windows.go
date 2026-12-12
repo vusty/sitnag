@@ -28,15 +28,28 @@ type Labels struct {
 	FactHeading        string
 }
 
+// Look is the card's colouring.
+type Look int
+
+const (
+	Calm    Look = iota // blue into teal
+	Urgent              // red; a Fact brings it too
+	Evening             // indigo, the half hour before bedtime
+)
+
 // Ask is the reminder. With Fact set it takes the urgent look: red, and the
 // fact in a panel of its own instead of the big number.
 type Ask struct {
 	Title   string
-	Hero    string // the big line in the calm look: how long at the computer
-	Caption string // under the hero, or under the title in the urgent look
+	Hero    string // the big line: how long at the computer, or until bedtime
+	Caption string // under the hero, or under the title when there is a fact
 	Fact    string
 	Source  string // the study behind the fact
 	Long    bool   // whether the long snooze is on offer
+	Look    Look
+	// Buttons are the captions for this reminder; empty ones keep those
+	// given to Open.
+	Buttons Labels
 }
 
 // Countdown is the warm-up: the clock, a mannequin showing what to do, and
@@ -71,7 +84,15 @@ const (
 	wmCaptureChanged = 0x0215
 	wmMouseLeave     = 0x02A3
 	wmTimer          = 0x0113
+	wmPowerBroadcast = 0x0218
+	wmSessionChange  = 0x02B1
 	wmApp            = 0x8000
+
+	pbtPowerSettingChange = 0x8013
+	wtsSessionLock        = 0x7
+	wtsSessionUnlock      = 0x8
+	notifyForThisSession  = 0
+	deviceNotifyWindow    = 0
 
 	swHide = 0
 
@@ -199,6 +220,18 @@ type fonts struct {
 	title, hero, text, factHead, fact, clock, move, note, button uintptr
 }
 
+// consoleDisplayState is GUID_CONSOLE_DISPLAY_STATE: the display the user
+// sees is off, on or dimmed.
+var consoleDisplayState = windows.GUID{Data1: 0x6fe69556, Data2: 0x704a, Data3: 0x47a0,
+	Data4: [8]byte{0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}}
+
+// powerSetting is POWERBROADCAST_SETTING with its one DWORD of data.
+type powerSetting struct {
+	guid   windows.GUID
+	length uint32
+	data   uint32
+}
+
 // current is the one window, for the window procedure. Windows hands the
 // procedure a handle, not a Go value.
 var current *Window
@@ -305,6 +338,13 @@ func (w *Window) create() error {
 	}
 	w.hwnd = windows.HWND(hwnd)
 
+	// Whether anyone is at the screen, for Present. The display state comes
+	// once right away and then on every change.
+	procRegisterPowerSettingNotification.Call(hwnd, uintptr(unsafe.Pointer(&consoleDisplayState)), deviceNotifyWindow)
+	if procWTSRegisterSessionNotification.Find() == nil {
+		procWTSRegisterSessionNotification.Call(hwnd, notifyForThisSession)
+	}
+
 	// Rounded corners on Windows 11; older systems ignore the attribute.
 	if procDwmSetWindowAttribute.Find() == nil {
 		pref := uint32(dwmcpRound)
@@ -347,6 +387,24 @@ func wndProc(hwnd, message, wParam, lParam uintptr) uintptr {
 	switch message {
 	case wmApp:
 		w.apply()
+		return 0
+	case wmPowerBroadcast:
+		if wParam == pbtPowerSettingChange && lParam != 0 {
+			// Copied out rather than cast: lParam is memory Windows owns.
+			var ps powerSetting
+			procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&ps)), lParam, unsafe.Sizeof(ps))
+			if ps.guid == consoleDisplayState && ps.length >= 4 {
+				dark.Store(ps.data == 0) // 1 is on, 2 dimmed
+			}
+		}
+		return 1
+	case wmSessionChange:
+		switch wParam {
+		case wtsSessionLock:
+			locked.Store(true)
+		case wtsSessionUnlock:
+			locked.Store(false)
+		}
 		return 0
 	case wmEraseBkgnd:
 		return 1
@@ -514,6 +572,7 @@ func (w *Window) buttons() []button {
 	default:
 		return nil
 	}
+	labels := w.labels.with(v.ask.Buttons)
 	inner := cardW - 2*margin
 	snoozeW := (inner - startW - 2*gap) / 2
 	shortW := snoozeW
@@ -524,13 +583,24 @@ func (w *Window) buttons() []button {
 	x1 := x0 + startW + gap
 	x2 := x1 + int32(snoozeW) + gap
 	out := []button{
-		{Start, w.labels.Start, true, rect{x0, buttonY, x0 + startW, buttonY + buttonH}},
-		{Short, w.labels.Short, false, rect{x1, buttonY, x1 + int32(shortW), buttonY + buttonH}},
+		{Start, labels.Start, true, rect{x0, buttonY, x0 + startW, buttonY + buttonH}},
+		{Short, labels.Short, false, rect{x1, buttonY, x1 + int32(shortW), buttonY + buttonH}},
 	}
 	if v.ask.Long {
-		out = append(out, button{Long, w.labels.Long, false, rect{x2, buttonY, x2 + int32(snoozeW), buttonY + buttonH}})
+		out = append(out, button{Long, labels.Long, false, rect{x2, buttonY, x2 + int32(snoozeW), buttonY + buttonH}})
 	}
 	return out
+}
+
+// with returns the labels with the non-empty ones from o in their place.
+func (l Labels) with(o Labels) Labels {
+	pick := func(old, new string) string {
+		if new != "" {
+			return new
+		}
+		return old
+	}
+	return Labels{pick(l.Start, o.Start), pick(l.Short, o.Short), pick(l.Long, o.Long), pick(l.FactHeading, o.FactHeading)}
 }
 
 // hit returns the button under a point in client pixels.
@@ -555,6 +625,7 @@ var (
 	themeUrgent = theme{0xFF7F1D1D, 0xFF4C1D95, 0xFF7F1D1D} // deep red into violet
 	themeBreak  = theme{0xFF065F46, 0xFF0E7490, 0xFF065F46} // green into cyan
 	themePaused = theme{0xFF92400E, 0xFF374151, 0xFF92400E} // amber into slate
+	themeNight  = theme{0xFF312E81, 0xFF0F172A, 0xFF312E81} // indigo into night
 )
 
 func (w *Window) theme() theme {
@@ -564,8 +635,10 @@ func (w *Window) theme() theme {
 		return themePaused
 	case v.kind == countdown:
 		return themeBreak
-	case v.ask.Fact != "":
+	case v.ask.Fact != "" || v.ask.Look == Urgent:
 		return themeUrgent
+	case v.ask.Look == Evening:
+		return themeNight
 	default:
 		return themeCalm
 	}

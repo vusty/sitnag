@@ -1,7 +1,8 @@
 //go:build windows
 
 // sitnag counts the time spent at the computer and, after an hour, asks for a
-// five-minute warm-up. See README.md.
+// five-minute warm-up. With a bedtime set, it also sends you to bed. See
+// README.md.
 package main
 
 import (
@@ -17,9 +18,11 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/vusty/sitnag/internal/bed"
 	"github.com/vusty/sitnag/internal/figure"
 	"github.com/vusty/sitnag/internal/history"
 	"github.com/vusty/sitnag/internal/sit"
+	"github.com/vusty/sitnag/internal/store"
 	"github.com/vusty/sitnag/internal/tray"
 	"github.com/vusty/sitnag/internal/win"
 )
@@ -52,12 +55,16 @@ func run(args []string) error {
 	cfg := sit.DefaultConfig()
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	logPath := fs.String("log", "", "append the log to this file instead of stdout")
-	defaultHistory := ""
+	// %LOCALAPPDATA%\sitnag: the history and the state of the evening.
+	dataDir, defaultHistory := "", ""
 	if dir, err := os.UserCacheDir(); err == nil {
-		defaultHistory = filepath.Join(dir, "sitnag", "history.jsonl")
+		dataDir = filepath.Join(dir, "sitnag")
+		defaultHistory = filepath.Join(dataDir, "history.jsonl")
 	}
 	histPath := fs.String("history", defaultHistory, "append the event history to this file, for statistics; empty turns it off")
 	langFlag := fs.String("lang", "auto", "auto, ru or en; auto follows the first language in the Windows language list")
+	bedFlag := fs.String("bed", "", "bedtime as hh:mm, such as 00:30; empty leaves the bedtime reminder off")
+	wakeFlag := fs.String("wake", "07:00", "wake-up as hh:mm: the bedtime reminder stops then")
 	fs.DurationVar(&cfg.RemindAfter, "remind", cfg.RemindAfter, "time at the computer before the reminder")
 	fs.DurationVar(&cfg.HardLimit, "limit", cfg.HardLimit, "past this only the short snooze is offered")
 	fs.DurationVar(&cfg.Away, "away", cfg.Away, "no input this long counts as a break")
@@ -73,6 +80,20 @@ func run(args []string) error {
 		"away": cfg.Away, "break": cfg.Break, "grace": cfg.Grace, "busy": cfg.Busy, "short": cfg.ShortSnooze, "long": cfg.LongSnooze} {
 		if d <= 0 {
 			return fmt.Errorf("-%s must be positive, got %v", name, d)
+		}
+	}
+
+	sched := bed.Schedule{On: *bedFlag != ""}
+	if sched.On {
+		var err error
+		if sched.Bed, err = bed.ParseClock(*bedFlag); err != nil {
+			return fmt.Errorf("-bed: %w", err)
+		}
+		if sched.Wake, err = bed.ParseClock(*wakeFlag); err != nil {
+			return fmt.Errorf("-wake: %w", err)
+		}
+		if err := bed.DefaultConfig(sched).Validate(); err != nil {
+			return fmt.Errorf("-bed %s -wake %s: %w", *bedFlag, *wakeFlag, err)
 		}
 	}
 
@@ -114,6 +135,19 @@ func run(args []string) error {
 		}
 	}
 
+	if dataDir != "" {
+		eveningPath = filepath.Join(dataDir, "evening.json")
+	}
+	evening := bed.New(bed.DefaultConfig(sched))
+	if eveningPath != "" {
+		var saved bed.Saved
+		if err := store.Load(eveningPath, &saved); err == nil {
+			evening.Restore(saved)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			logf("evening state: %v", err)
+		}
+	}
+
 	win.DPIAware()
 	choices := make(chan win.Choice, 4)
 	breakNow := make(chan struct{}, 1)
@@ -132,6 +166,7 @@ func run(args []string) error {
 	if hist != nil {
 		logf("history: %s", *histPath)
 	}
+	logf("bedtime: %s", describe(sched))
 	record(history.Event{Time: time.Now(), Kind: history.Start})
 	tray.Run(tray.Options{
 		Quit:     t.quit,
@@ -144,7 +179,8 @@ func run(args []string) error {
 			}
 		},
 		Status:  t.trayStarting,
-		OnReady: func() { go loop(sit.New(cfg), cfg, w, choices, breakNow) },
+		Info:    scheduleLine(sched),
+		OnReady: func() { go loop(sit.New(cfg), cfg, evening, w, choices, breakNow) },
 		OnQuit: func() {
 			logf("quit")
 			record(history.Event{Time: time.Now(), Kind: history.Quit})
@@ -155,7 +191,7 @@ func run(args []string) error {
 
 // loop owns the state: every tick and every button press goes through here,
 // so nothing needs a lock.
-func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Choice, breakNow <-chan struct{}) {
+func loop(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, choices <-chan win.Choice, breakNow <-chan struct{}) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
@@ -167,6 +203,12 @@ func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Ch
 	for {
 		// Wall-clock time: see sit.State.Tick.
 		now := time.Now().Round(0)
+		// In the evening the bedtime reminder has the screen.
+		if bc := evening.Config(); bc.On {
+			if _, wake, in := bc.Evening(now); in {
+				state.Quiet(wake)
+			}
+		}
 		before := state.Sitting(now)
 		switch state.Tick(now, win.Idle()) {
 		case sit.Ask:
@@ -187,6 +229,19 @@ func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Ch
 				record(history.Event{Time: now, Kind: history.Away, Sat: before})
 			}
 		}
+		// A warm-up under way is time away from the screen, and the bedtime
+		// reminder waits for it.
+		switch evening.Tick(now, win.Present() && state.Mode() != sit.Breaking) {
+		case bed.Ask:
+			logf("bedtime reminder")
+			record(history.Event{Time: now, Kind: history.BedRemind})
+			win.Beep(win.Attention)
+		case bed.Left:
+			logf("left with the bedtime reminder up")
+			record(history.Event{Time: now, Kind: history.BedLeft})
+		case bed.Over:
+			logf("morning: bedtime reminder down")
+		}
 		if p := state.BreakPaused(); p != paused {
 			if p {
 				logf("warm-up paused at %s left: the computer is in use", clock(state.BreakLeft()))
@@ -197,7 +252,7 @@ func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Ch
 			}
 			paused = p
 		}
-		render(state, cfg, w, now, facts[fact])
+		render(state, cfg, evening, w, now, facts[fact])
 
 		// A press goes straight back round the loop, so the window reacts at
 		// once instead of on the next tick.
@@ -211,6 +266,10 @@ func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Ch
 			}
 		case c := <-choices:
 			now := time.Now().Round(0)
+			if evening.Asking() {
+				bedChoice(evening, c, now)
+				break
+			}
 			satD := state.Sitting(now)
 			sat := human(satD)
 			switch c {
@@ -235,9 +294,47 @@ func loop(state *sit.State, cfg sit.Config, w *win.Window, choices <-chan win.Ch
 	}
 }
 
+// bedChoice acts on a button of the bedtime reminder.
+func bedChoice(evening *bed.State, c win.Choice, now time.Time) {
+	switch c {
+	case win.Start:
+		if !evening.Sleep(now) {
+			return
+		}
+		logf("going to bed: locking the screen")
+		record(history.Event{Time: now, Kind: history.BedSleep})
+		if err := win.Lock(); err != nil {
+			logf("lock: %v", err)
+		}
+	case win.Short, win.Long:
+		if !evening.Snooze(now, c == win.Long) {
+			return
+		}
+		until := evening.SnoozedUntil()
+		logf("bedtime reminder snoozed until %s", until.Format("15:04:05"))
+		record(history.Event{Time: now, Kind: history.BedSnooze, Len: until.Sub(now)})
+	default:
+		return
+	}
+	// A restart must not hand the long snooze back.
+	if eveningPath != "" {
+		if err := store.Save(eveningPath, evening.Save()); err != nil {
+			logf("evening state: %v", err)
+		}
+	}
+}
+
 // render makes the window and the tray match the state. fact is the one to
 // show if the reminder comes past the hard limit.
-func render(state *sit.State, cfg sit.Config, w *win.Window, now time.Time, fact fact) {
+func render(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, now time.Time, fact fact) {
+	if state.Mode() != sit.Breaking {
+		if bc := evening.Config(); bc.On {
+			if bedAt, wakeAt, in := bc.Evening(now); in {
+				renderEvening(evening, w, now, bedAt, wakeAt)
+				return
+			}
+		}
+	}
 	sat := state.Sitting(now)
 	switch state.Mode() {
 	case sit.Asking:
@@ -295,6 +392,72 @@ func render(state *sit.State, cfg sit.Config, w *win.Window, now time.Time, fact
 		}
 		tray.Set(tray.Work, status)
 	}
+}
+
+// renderEvening is render from half an hour before bedtime until morning.
+func renderEvening(evening *bed.State, w *win.Window, now, bedAt, wakeAt time.Time) {
+	bc := evening.Config()
+	late := !now.Before(bedAt)
+	status := fmt.Sprintf(t.trayBed, bc.Bed)
+	if late {
+		status = fmt.Sprintf(t.trayLate, bc.Bed, human(ceilMinute(wakeAt.Sub(now))))
+	}
+	if !evening.Asking() {
+		w.Hide()
+		if until := evening.SnoozedUntil(); until.After(now) {
+			status += fmt.Sprintf(t.trayReturns, until.Format("15:04"))
+		}
+		tray.Set(tray.Work, status)
+		return
+	}
+	a := win.Ask{
+		Title:   t.bedTitle,
+		Hero:    human(ceilMinute(bedAt.Sub(now))),
+		Caption: fmt.Sprintf(t.bedCaption, bc.Bed, bc.Wake),
+		Look:    win.Evening,
+		Long:    evening.LongAllowed(now),
+		Buttons: win.Labels{
+			Start: t.goToBed,
+			Short: fmt.Sprintf(t.snooze, human(bc.ShortSnooze)),
+			Long:  fmt.Sprintf(t.snoozeUntil, bc.Bed),
+		},
+	}
+	if late {
+		// What is left of the night speaks louder than the clock.
+		a.Title = t.lateTitle
+		a.Hero = human(ceilMinute(wakeAt.Sub(now)))
+		a.Caption = fmt.Sprintf(t.lateCaption, bc.Wake, bc.Bed, human(bc.ShortSnooze))
+		a.Look = win.Urgent
+	}
+	w.Ask(a)
+	tray.Set(tray.Ask, status)
+}
+
+// ceilMinute rounds up to the minute: half a minute left is "1 min", not "0".
+func ceilMinute(d time.Duration) time.Duration {
+	return (d + time.Minute - 1).Truncate(time.Minute)
+}
+
+// eveningPath is where the state of the evening is kept, so quitting and
+// starting again does not hand back the snooze until bedtime; empty keeps it
+// in memory only.
+var eveningPath string
+
+// describe renders a schedule for the log and the history.
+func describe(s bed.Schedule) string {
+	if !s.On {
+		return "off"
+	}
+	return fmt.Sprintf("on %v-%v", s.Bed, s.Wake)
+}
+
+// scheduleLine is the line on the bedtime in the tray menu, empty when off.
+// It only informs: the times change through -bed and -wake.
+func scheduleLine(s bed.Schedule) string {
+	if !s.On {
+		return ""
+	}
+	return fmt.Sprintf(t.menuSchedule, s.Bed, s.Wake)
 }
 
 // moveEvery is how long the warm-up stays on one move. Ten moves of half a

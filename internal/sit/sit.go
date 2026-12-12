@@ -252,6 +252,19 @@ func (s *State) Snooze(now time.Time, long bool) bool {
 	return true
 }
 
+// Quiet keeps the reminder away until the given time without it counting as a
+// snooze: the bedtime reminder has the screen, and a warm-up at night only
+// wakes you up. A reminder already up goes away; a warm-up already running is
+// left to finish. Call it before Tick on every tick it should hold.
+func (s *State) Quiet(until time.Time) {
+	if s.mode == Asking {
+		s.mode = Working
+	}
+	if until.After(s.snoozed) {
+		s.snoozed = until
+	}
+}
+
 // Mode reports what the tool is doing.
 func (s *State) Mode() Mode { return s.mode }
 

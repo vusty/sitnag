@@ -408,3 +408,32 @@ func TestWalkingAwaySettlesAPutOffWarmUp(t *testing.T) {
 		t.Fatalf("the put-off warm-up is still owed after a real break: %v at %v", ev, c.at())
 	}
 }
+
+func TestQuietHoldsTheReminder(t *testing.T) {
+	c := newClock(t)
+	c.work(59 * time.Minute)
+	until := c.now.Add(time.Hour)
+	for c.now.Add(step).Before(until) {
+		c.now = c.now.Add(step)
+		c.s.Quiet(until)
+		if ev := c.s.Tick(c.now, 0); ev != None {
+			t.Fatalf("event %v while quiet, at %v", ev, c.at())
+		}
+	}
+	// Quiet over: the reminder comes on the first tick after it.
+	c.now = until
+	if ev := c.s.Tick(c.now, 0); ev != Ask {
+		t.Fatalf("want Ask once quiet ends, got %v", ev)
+	}
+}
+
+func TestQuietTakesDownAReminder(t *testing.T) {
+	c := newClock(t)
+	if ev := c.work(time.Hour); ev != Ask {
+		t.Fatalf("want Ask, got %v", ev)
+	}
+	c.s.Quiet(c.now.Add(time.Hour))
+	if c.s.Mode() != Working {
+		t.Fatalf("mode %v, want Working", c.s.Mode())
+	}
+}

@@ -36,6 +36,14 @@ leave the keyboard.
 - **Lets you go early.** "Start the warm-up now" in the tray menu opens the
   countdown at any moment: tired before the hour, or ready before a 30-minute
   snooze runs out. Once it is done the count starts over, as after any warm-up.
+- **Sends you to bed, if you ask it to.** Give it a bedtime and a wake-up
+  time with `-bed` and `-wake`. Half an hour before bedtime a reminder offers
+  to go to bed (it locks the screen), to snooze for 5 minutes, or to snooze
+  until bedtime, once an evening. From bedtime on it comes back every 5 minutes until the
+  wake-up time, red, with only the 5-minute snooze, and shows how much sleep
+  is left if you go now. Warm-up reminders keep quiet over the night. The
+  tray menu shows the times but cannot change them: an evening that can move
+  its own bedtime always finds one more half hour.
 
 | Past ninety minutes | The warm-up | Paused while you use the computer |
 |---|---|---|
@@ -105,7 +113,8 @@ sitting. The log is the only way to see afterwards what it decided and when.
 ```
 
 Then choose Quit in the tray menu and delete `%LOCALAPPDATA%\Programs\sitnag`
-and `%LOCALAPPDATA%\sitnag`, the folder with the log and the history.
+and `%LOCALAPPDATA%\sitnag`, the folder with the log, the history and the
+state of the evening.
 
 ## Settings
 
@@ -122,6 +131,8 @@ the new flags, then restart Sitnag from the tray.
 | `-grace` | `3s` | input that goes on this long pauses the warm-up |
 | `-busy` | `5s` | a paused warm-up goes on after this long without input |
 | `-short`, `-long` | `5m`, `30m` | the two snoozes; the short one also puts off a running warm-up |
+| `-bed` | none | bedtime as `hh:mm`, such as `00:30`; without it there is no bedtime reminder |
+| `-wake` | `07:00` | wake-up as `hh:mm`: the bedtime reminder stops then |
 | `-lang` | `auto` | `auto`, `en` or `ru` |
 | `-log` | none | append a log of decisions to this file |
 | `-history` | `%LOCALAPPDATA%\sitnag\history.jsonl` | append the history of events to this file; `-history=` turns it off |
@@ -131,6 +142,16 @@ For example, a reminder every 45 minutes:
 ```powershell
 & "$env:LOCALAPPDATA\Programs\sitnag\sitnag.exe" autostart on -remind 45m -limit 75m -log "$env:LOCALAPPDATA\sitnag\sitnag.log" | Out-Host
 ```
+
+Bedtime at half past midnight, up at nine:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\sitnag\sitnag.exe" autostart on -bed 00:30 -wake 09:00 -log "$env:LOCALAPPDATA\sitnag\sitnag.log" | Out-Host
+```
+
+The snooze until bedtime, once taken, is kept in
+`%LOCALAPPDATA%\sitnag\evening.json`, so quitting and starting again does not
+hand it back.
 
 Small values make a quick end-to-end check:
 `sitnag.exe run -remind 15s -limit 45s -break 10s -short 10s -long 30s`.
@@ -152,7 +173,9 @@ in seconds:
 hides the reminder, `left` what remained of the warm-up. The events are
 `start`, `quit`, `remind`, `snooze`, `left` (walked away with the reminder
 up), `away` (a break without one), and `warmup_start`, `warmup_pause`,
-`warmup_resume`, `warmup_putoff`, `warmup_done`; the comments in
+`warmup_resume`, `warmup_putoff`, `warmup_done`, and for the evening
+`bed_remind`, `bed_snooze`, `bed_sleep` (went to bed, screen locked),
+and `bed_left` (screen locked or dark with the reminder up); the comments in
 [internal/history](internal/history/history.go) say which fields each one
 carries. The file never leaves the computer.
 
@@ -175,6 +198,11 @@ mouse input anywhere in the session. The tool checks it once a second.
   is done or you have been away for ten minutes.
 - The move on screen follows the countdown: a new one every thirty seconds of
   warm-up actually done, so a pause holds the move it caught.
+- The bedtime reminder does not go by input: a film plays without a key
+  pressed. It comes while the session is unlocked and the display is lit,
+  from `WTSRegisterSessionNotification` and the `GUID_CONSOLE_DISPLAY_STATE`
+  power notification, so a room left empty quietens it once the power plan
+  turns the display off.
 - The window never takes the keyboard focus (`WS_EX_NOACTIVATE`), so a
   keystroke meant for the editor cannot press one of its buttons. It ignores
   Alt+F4: it goes away through its buttons, or through Quit in the tray.
@@ -187,11 +215,11 @@ scrolling during the warm-up reads as being away.
 
 ## Development
 
-    go test ./internal/sit ./internal/history    the decision logic and the history file; run on any OS
+    go test ./internal/...    the decision logic, bedtime, the history and the saved evening; run on any OS
     GOOS=windows go vet ./...
 
 The window paints itself on a gradient: GDI+ draws the shapes, GDI the text.
-To look at all four screens without waiting for them, build the render test and
+To look at every screen without waiting for it, build the render test and
 run it on Windows; it writes the PNGs this README shows:
 
     GOOS=windows go test -c -o win.test.exe ./internal/win

@@ -40,6 +40,14 @@ const (
 	WarmupPutOff Kind = "warmup_putoff"
 	// WarmupDone is the countdown run out.
 	WarmupDone Kind = "warmup_done"
+	// BedRemind is the bedtime reminder coming up.
+	BedRemind Kind = "bed_remind"
+	// BedSnooze hides it for Len.
+	BedSnooze Kind = "bed_snooze"
+	// BedSleep is "going to bed": the screen gets locked.
+	BedSleep Kind = "bed_sleep"
+	// BedLeft is the screen locked or gone dark with it up.
+	BedLeft Kind = "bed_left"
 )
 
 // What started a warm-up, for Event.From.
