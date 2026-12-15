@@ -1,6 +1,6 @@
 // Package tray puts sitnag in the notification area: a chair, a tooltip and
 // a menu line with how long you have been sitting, a way to start the warm-up
-// early, a line on the bedtime if one is set, and a way to quit.
+// early, a submenu to set the bedtime or turn it off, and a way to quit.
 package tray
 
 import (
@@ -39,15 +39,29 @@ type Options struct {
 	OnReady func()
 	// OnQuit runs after the tray closes.
 	OnQuit func()
-	// Info is a line under the warm-up item that only informs, such as the
-	// bedtime; empty leaves it out.
-	Info string
+	// Bedtime is the submenu under the warm-up item; nil leaves it out.
+	Bedtime *Bedtime
+}
+
+// Bedtime is the bedtime submenu: an item that turns the reminder off, one
+// per bedtime on offer, and a line on the wake-up at the bottom.
+type Bedtime struct {
+	// Off is the caption of the item that turns the reminder off.
+	Off string
+	// Times are the bedtimes on offer, as hh:mm.
+	Times []string
+	// OnPick runs on its own goroutine with a time from Times, or "" for off.
+	OnPick func(string)
 }
 
 var (
 	mu         sync.Mutex
 	statusItem *systray.MenuItem
 	breakItem  *systray.MenuItem
+	bedMenu    *systray.MenuItem
+	bedOff     *systray.MenuItem
+	bedTimes   map[string]*systray.MenuItem
+	bedWake    *systray.MenuItem
 	lastState  = State(-1)
 	lastStatus string
 )
@@ -57,6 +71,12 @@ var (
 func Run(o Options) {
 	followMenuTheme()
 	systray.Run(func() { ready(o) }, o.OnQuit)
+}
+
+// Quit closes the tray as its Quit item does: Run returns after OnQuit. Safe
+// from any goroutine once OnReady has run.
+func Quit() {
+	systray.Quit()
 }
 
 // Set tells the tray what the tool is doing and changes the status line. Safe
@@ -84,17 +104,67 @@ func Set(state State, status string) {
 	}
 }
 
+// addBedtime builds the bedtime submenu. Its captions and ticks come from
+// SetBedtime.
+func addBedtime(b *Bedtime) {
+	menu := systray.AddMenuItem("", "")
+	pick := func(item *systray.MenuItem, value string) {
+		go func() {
+			for range item.ClickedCh {
+				b.OnPick(value)
+			}
+		}()
+	}
+	off := menu.AddSubMenuItemCheckbox(b.Off, "", false)
+	pick(off, "")
+	times := make(map[string]*systray.MenuItem, len(b.Times))
+	for _, tm := range b.Times {
+		times[tm] = menu.AddSubMenuItemCheckbox(tm, "", false)
+		pick(times[tm], tm)
+	}
+	wake := menu.AddSubMenuItem("", "")
+	wake.Disable()
+
+	mu.Lock()
+	bedMenu, bedOff, bedTimes, bedWake = menu, off, times, wake
+	mu.Unlock()
+}
+
+// SetBedtime shows the bedtime: title is the caption of the submenu, current
+// the time to tick ("" ticks Off, a time not on offer ticks nothing), and wake
+// the line at the bottom. Safe from any goroutine once OnReady has run.
+func SetBedtime(title, current, wake string) {
+	mu.Lock()
+	defer mu.Unlock()
+	if bedMenu == nil {
+		return
+	}
+	bedMenu.SetTitle(title)
+	bedWake.SetTitle(wake)
+	check(bedOff, current == "")
+	for tm, item := range bedTimes {
+		check(item, tm == current)
+	}
+}
+
+func check(item *systray.MenuItem, on bool) {
+	if on {
+		item.Check()
+	} else {
+		item.Uncheck()
+	}
+}
+
 func ready(o Options) {
 	systray.SetIcon(chair)
 	systray.SetTitle("Sitnag")
 	item := systray.AddMenuItem("", "")
 	item.Disable()
 	breakNow := systray.AddMenuItem(o.BreakNow, "")
-	systray.AddSeparator()
-	if o.Info != "" {
-		systray.AddMenuItem(o.Info, "").Disable()
-		systray.AddSeparator()
+	if b := o.Bedtime; b != nil {
+		addBedtime(b)
 	}
+	systray.AddSeparator()
 	quit := systray.AddMenuItem(o.Quit, "")
 
 	mu.Lock()

@@ -427,6 +427,25 @@ func TestQuietHoldsTheReminder(t *testing.T) {
 	}
 }
 
+// A bedtime moved later in the evening stops the calls to Quiet: the
+// reminder is due again at once, not at the wake-up given before.
+func TestQuietEndsWhenTheCallsStop(t *testing.T) {
+	c := newClock(t)
+	c.work(59 * time.Minute)
+	until := c.now.Add(8 * time.Hour)
+	for end := c.now.Add(2 * time.Minute); c.now.Before(end); {
+		c.now = c.now.Add(step)
+		c.s.Quiet(until)
+		if ev := c.s.Tick(c.now, 0); ev != None {
+			t.Fatalf("event %v while quiet, at %v", ev, c.at())
+		}
+	}
+	c.now = c.now.Add(step)
+	if ev := c.s.Tick(c.now, 0); ev != Ask {
+		t.Fatalf("want Ask on the first tick without Quiet, got %v at %v", ev, c.at())
+	}
+}
+
 func TestQuietTakesDownAReminder(t *testing.T) {
 	c := newClock(t)
 	if ev := c.work(time.Hour); ev != Ask {

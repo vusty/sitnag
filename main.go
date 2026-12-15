@@ -28,15 +28,18 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		usage()
+	args := os.Args[1:]
+	if len(args) == 0 {
+		// A double click or the Start menu shortcut: start the way logon
+		// does, so the settings stored with autostart hold here too.
+		args = startArgs()
 	}
 	var err error
-	switch os.Args[1] {
+	switch args[0] {
 	case "run":
-		err = run(os.Args[2:])
+		err = run(args[1:])
 	case "autostart":
-		err = autostartCmd(os.Args[2:])
+		err = autostartCmd(args[1:])
 	default:
 		usage()
 	}
@@ -55,7 +58,8 @@ func run(args []string) error {
 	cfg := sit.DefaultConfig()
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	logPath := fs.String("log", "", "append the log to this file instead of stdout")
-	// %LOCALAPPDATA%\sitnag: the history and the state of the evening.
+	// %LOCALAPPDATA%\sitnag: the history, the bedtime and the state of the
+	// evening.
 	dataDir, defaultHistory := "", ""
 	if dir, err := os.UserCacheDir(); err == nil {
 		dataDir = filepath.Join(dir, "sitnag")
@@ -63,8 +67,8 @@ func run(args []string) error {
 	}
 	histPath := fs.String("history", defaultHistory, "append the event history to this file, for statistics; empty turns it off")
 	langFlag := fs.String("lang", "auto", "auto, ru or en; auto follows the first language in the Windows language list")
-	bedFlag := fs.String("bed", "", "bedtime as hh:mm, such as 00:30; empty leaves the bedtime reminder off")
-	wakeFlag := fs.String("wake", "07:00", "wake-up as hh:mm: the bedtime reminder stops then")
+	bedFlag := fs.String("bed", "", "bedtime as hh:mm, such as 00:30; empty leaves the bedtime reminder off. Only until the tray or the installer sets one")
+	wakeFlag := fs.String("wake", "07:00", "wake-up as hh:mm: the bedtime reminder stops then. Only until the tray or the installer sets one")
 	fs.DurationVar(&cfg.RemindAfter, "remind", cfg.RemindAfter, "time at the computer before the reminder")
 	fs.DurationVar(&cfg.HardLimit, "limit", cfg.HardLimit, "past this only the short snooze is offered")
 	fs.DurationVar(&cfg.Away, "away", cfg.Away, "no input this long counts as a break")
@@ -83,18 +87,9 @@ func run(args []string) error {
 		}
 	}
 
-	sched := bed.Schedule{On: *bedFlag != ""}
-	if sched.On {
-		var err error
-		if sched.Bed, err = bed.ParseClock(*bedFlag); err != nil {
-			return fmt.Errorf("-bed: %w", err)
-		}
-		if sched.Wake, err = bed.ParseClock(*wakeFlag); err != nil {
-			return fmt.Errorf("-wake: %w", err)
-		}
-		if err := bed.DefaultConfig(sched).Validate(); err != nil {
-			return fmt.Errorf("-bed %s -wake %s: %w", *bedFlag, *wakeFlag, err)
-		}
+	sched, err := flagSchedule(*bedFlag, *wakeFlag)
+	if err != nil {
+		return err
 	}
 
 	lang, err := pickLanguage(*langFlag)
@@ -124,6 +119,15 @@ func run(args []string) error {
 		return nil
 	}
 
+	// The installer sets this event to have a running copy quit before it
+	// replaces or removes the exe. Auto-reset: the wait it ends takes the
+	// signal along, so the copy started after the install does not find it.
+	quitName, _ := windows.UTF16PtrFromString(quitEvent)
+	quitAsked, err := windows.CreateEvent(nil, 0, 0, quitName)
+	if err != nil {
+		logf("quit event: %v", err)
+	}
+
 	// Opened only past the check above, so a second copy cannot write to it.
 	if *histPath != "" {
 		h, err := history.Open(*histPath)
@@ -137,6 +141,16 @@ func run(args []string) error {
 
 	if dataDir != "" {
 		eveningPath = filepath.Join(dataDir, "evening.json")
+		bedtimePath = filepath.Join(dataDir, "bedtime.json")
+	}
+	bedFrom := "-bed and -wake"
+	if bedtimePath != "" {
+		switch s, err := readBedtime(bedtimePath); {
+		case err == nil:
+			sched, bedFrom = s, bedtimePath
+		case !errors.Is(err, os.ErrNotExist):
+			logf("bedtime: %v; going by -bed and -wake", err)
+		}
 	}
 	evening := bed.New(bed.DefaultConfig(sched))
 	if eveningPath != "" {
@@ -151,6 +165,7 @@ func run(args []string) error {
 	win.DPIAware()
 	choices := make(chan win.Choice, 4)
 	breakNow := make(chan struct{}, 1)
+	bedPick := make(chan string, 1)
 	w, err := win.Open(choices, win.Labels{
 		Start:       t.start,
 		Short:       fmt.Sprintf(t.snooze, human(cfg.ShortSnooze)),
@@ -166,7 +181,7 @@ func run(args []string) error {
 	if hist != nil {
 		logf("history: %s", *histPath)
 	}
-	logf("bedtime: %s", describe(sched))
+	logf("bedtime: %s, from %s", describe(sched), bedFrom)
 	record(history.Event{Time: time.Now(), Kind: history.Start})
 	tray.Run(tray.Options{
 		Quit:     t.quit,
@@ -178,9 +193,19 @@ func run(args []string) error {
 			default:
 			}
 		},
-		Status:  t.trayStarting,
-		Info:    scheduleLine(sched),
-		OnReady: func() { go loop(sit.New(cfg), cfg, evening, w, choices, breakNow) },
+		Status: t.trayStarting,
+		Bedtime: &tray.Bedtime{
+			Off:    t.menuBedOffItem,
+			Times:  bedTimes(),
+			OnPick: func(pick string) { bedPick <- pick },
+		},
+		OnReady: func() {
+			trayBedtime(sched)
+			go loop(sit.New(cfg), cfg, evening, w, choices, breakNow, bedPick)
+			if quitAsked != 0 {
+				go quitOn(quitAsked)
+			}
+		},
 		OnQuit: func() {
 			logf("quit")
 			record(history.Event{Time: time.Now(), Kind: history.Quit})
@@ -189,9 +214,22 @@ func run(args []string) error {
 	return nil
 }
 
+// quitEvent is the name of the event a running copy quits on, as on Quit in
+// the tray menu. installer/sitnag.iss sets it.
+const quitEvent = `Local\sitnag-quit`
+
+func quitOn(ev windows.Handle) {
+	if _, err := windows.WaitForSingleObject(ev, windows.INFINITE); err != nil {
+		logf("quit event: %v", err)
+		return
+	}
+	logf("asked to quit")
+	tray.Quit()
+}
+
 // loop owns the state: every tick and every button press goes through here,
 // so nothing needs a lock.
-func loop(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, choices <-chan win.Choice, breakNow <-chan struct{}) {
+func loop(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, choices <-chan win.Choice, breakNow <-chan struct{}, bedPick <-chan string) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
@@ -240,7 +278,7 @@ func loop(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, c
 			logf("left with the bedtime reminder up")
 			record(history.Event{Time: now, Kind: history.BedLeft})
 		case bed.Over:
-			logf("morning: bedtime reminder down")
+			logf("bedtime reminder down: morning, or the bedtime moved")
 		}
 		if p := state.BreakPaused(); p != paused {
 			if p {
@@ -264,6 +302,8 @@ func loop(state *sit.State, cfg sit.Config, evening *bed.State, w *win.Window, c
 				logf("warm-up started from the tray after %s at the computer", human(state.Sitting(now)))
 				record(history.Event{Time: now, Kind: history.WarmupStart, Sat: state.Sitting(now), From: history.FromTray})
 			}
+		case pick := <-bedPick:
+			setBedtime(evening, pick)
 		case c := <-choices:
 			now := time.Now().Round(0)
 			if evening.Asking() {
@@ -438,6 +478,119 @@ func ceilMinute(d time.Duration) time.Duration {
 	return (d + time.Minute - 1).Truncate(time.Minute)
 }
 
+// bedtimePath is where the bedtime set in the tray or the installer is kept;
+// empty keeps it in memory only.
+var bedtimePath string
+
+// bedtimeFile is how bedtime.json keeps the schedule. installer/sitnag.iss
+// reads and writes it too: keep the two in step.
+type bedtimeFile struct {
+	On   bool   `json:"on"`
+	Bed  string `json:"bed"`
+	Wake string `json:"wake"`
+}
+
+// defaultWake is the wake-up when nothing sets one.
+const defaultWake = "07:00"
+
+// flagSchedule reads -bed and -wake, the way the bedtime was set before the
+// tray could set it.
+func flagSchedule(bedFlag, wakeFlag string) (bed.Schedule, error) {
+	f := bedtimeFile{On: bedFlag != "", Bed: bedFlag, Wake: wakeFlag}
+	if !f.On {
+		f.Bed = "00:00"
+	}
+	s, err := f.schedule()
+	if err != nil {
+		return bed.Schedule{}, fmt.Errorf("-bed %s -wake %s: %w", bedFlag, wakeFlag, err)
+	}
+	return s, nil
+}
+
+// readBedtime reads bedtime.json.
+func readBedtime(path string) (bed.Schedule, error) {
+	var f bedtimeFile
+	if err := store.Load(path, &f); err != nil {
+		return bed.Schedule{}, err
+	}
+	s, err := f.schedule()
+	if err != nil {
+		return bed.Schedule{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return s, nil
+}
+
+func (f bedtimeFile) schedule() (bed.Schedule, error) {
+	if f.Wake == "" {
+		f.Wake = defaultWake
+	}
+	if f.Bed == "" && !f.On {
+		f.Bed = "00:00"
+	}
+	var s bed.Schedule
+	var err error
+	if s.Bed, err = bed.ParseClock(f.Bed); err != nil {
+		return s, err
+	}
+	if s.Wake, err = bed.ParseClock(f.Wake); err != nil {
+		return s, err
+	}
+	s.On = f.On
+	if s.On {
+		if err := bed.DefaultConfig(s).Validate(); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// bedTimes are the bedtimes the tray offers: every half hour from 21:00 to
+// 03:00.
+func bedTimes() []string {
+	var times []string
+	for m := 21 * 60; m <= 27*60; m += 30 {
+		times = append(times, bed.Clock(m%(24*60)).String())
+	}
+	return times
+}
+
+// setBedtime acts on a pick in the tray: a time, or "" for off.
+func setBedtime(evening *bed.State, pick string) {
+	s := evening.Config().Schedule
+	if pick == "" {
+		s.On = false
+	} else {
+		c, err := bed.ParseClock(pick)
+		if err != nil {
+			logf("bedtime %q: %v", pick, err)
+			return
+		}
+		s.On, s.Bed = true, c
+		if err := bed.DefaultConfig(s).Validate(); err != nil {
+			logf("bedtime %s: %v", pick, err)
+			return
+		}
+	}
+	evening.SetSchedule(s)
+	logf("bedtime set in the tray: %s", describe(s))
+	if bedtimePath != "" {
+		f := bedtimeFile{On: s.On, Bed: s.Bed.String(), Wake: s.Wake.String()}
+		if err := store.Save(bedtimePath, f); err != nil {
+			logf("bedtime: %v", err)
+		}
+	}
+	trayBedtime(s)
+}
+
+// trayBedtime shows the schedule in the tray's bedtime submenu.
+func trayBedtime(s bed.Schedule) {
+	title, current := t.menuBedOff, ""
+	if s.On {
+		title, current = fmt.Sprintf(t.menuBed, s.Bed), s.Bed.String()
+	}
+	tray.SetBedtime(title, current, fmt.Sprintf(t.menuWake, s.Wake))
+}
+
 // eveningPath is where the state of the evening is kept, so quitting and
 // starting again does not hand back the snooze until bedtime; empty keeps it
 // in memory only.
@@ -449,15 +602,6 @@ func describe(s bed.Schedule) string {
 		return "off"
 	}
 	return fmt.Sprintf("on %v-%v", s.Bed, s.Wake)
-}
-
-// scheduleLine is the line on the bedtime in the tray menu, empty when off.
-// It only informs: the times change through -bed and -wake.
-func scheduleLine(s bed.Schedule) string {
-	if !s.On {
-		return ""
-	}
-	return fmt.Sprintf(t.menuSchedule, s.Bed, s.Wake)
 }
 
 // moveEvery is how long the warm-up stays on one move. Ten moves of half a
@@ -538,7 +682,7 @@ func autostartCmd(args []string) error {
 		}
 		fmt.Println("autostart off")
 	case "status":
-		v, _, err := k.GetStringValue(runValue)
+		v, err := storedRun()
 		if errors.Is(err, registry.ErrNotExist) {
 			fmt.Println("autostart off")
 			return nil
@@ -551,6 +695,42 @@ func autostartCmd(args []string) error {
 		return fmt.Errorf("autostart: want on, off or status, got %q", action)
 	}
 	return nil
+}
+
+// storedRun returns the command autostart on stored for logon.
+func storedRun() (string, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, autostartKey, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue(runValue)
+	return v, err
+}
+
+// startArgs is what a start without arguments runs: the command stored for
+// logon if there is one, or else run with the log where the README puts it.
+func startArgs() []string {
+	if v, err := storedRun(); err == nil {
+		if args, ok := runArgs(v); ok {
+			return args
+		}
+	}
+	args := []string{"run"}
+	if dir, err := os.UserCacheDir(); err == nil {
+		args = append(args, "-log", filepath.Join(dir, "sitnag", "sitnag.log"))
+	}
+	return args
+}
+
+// runArgs takes the arguments after the exe out of a stored command line,
+// provided they start with run.
+func runArgs(cmdline string) ([]string, bool) {
+	parts, err := windows.DecomposeCommandLine(cmdline)
+	if err != nil || len(parts) < 2 || parts[1] != "run" {
+		return nil, false
+	}
+	return parts[1:], true
 }
 
 // logOut is where logf writes; -log points it at a file.

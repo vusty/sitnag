@@ -211,6 +211,41 @@ func TestOffNeverAsks(t *testing.T) {
 	}
 }
 
+func TestTurnedOffTakesTheReminderDown(t *testing.T) {
+	sc := sched("00:30", "09:00")
+	s := New(DefaultConfig(sc))
+	run(s, at(24, 40), at(24, 41))
+	if !s.Asking() {
+		t.Fatal("not asking at 00:40")
+	}
+	sc.On = false
+	s.SetSchedule(sc)
+	if ev := s.Tick(at(24, 41), true); ev != Over {
+		t.Fatalf("turned off: %v, want Over", ev)
+	}
+	if asks := run(s, at(24, 41), at(26, 0)); len(asks) != 0 {
+		t.Fatalf("asks %v after turning off", asks)
+	}
+}
+
+func TestMovedLaterIsANewEvening(t *testing.T) {
+	s := New(DefaultConfig(sched("00:30", "09:00")))
+	run(s, at(24, 0), at(24, 1))
+	s.Snooze(at(24, 1), true)
+	s.SetSchedule(sched("02:00", "09:00"))
+	// 00:31 is before the new evening starts at 01:30: the reminder is down.
+	if ev := s.Tick(at(24, 31), true); ev != None || s.Asking() {
+		t.Fatalf("00:31 after moving to 02:00: %v, asking %v", ev, s.Asking())
+	}
+	if asks := run(s, at(24, 31), at(25, 30)); len(asks) != 0 {
+		t.Fatalf("asks %v before the new evening", asks)
+	}
+	run(s, at(25, 30), at(25, 31))
+	if !s.Asking() || !s.LongAllowed(at(25, 30)) {
+		t.Fatalf("01:30: asking %v, long snooze %v; want both", s.Asking(), s.LongAllowed(at(25, 30)))
+	}
+}
+
 func TestNewEveningResets(t *testing.T) {
 	s := New(DefaultConfig(sched("00:30", "09:00")))
 	run(s, at(24, 0), at(24, 1))

@@ -38,9 +38,8 @@ func (c Clock) on(y int, m time.Month, d int, loc *time.Location) time.Time {
 	return time.Date(y, m, d, int(c)/60, int(c)%60, 0, 0, loc)
 }
 
-// Schedule is when to go to sleep and when to get up. It comes from the
-// command line and does not change while the tool runs: an evening that can
-// move its own bedtime can always find one more half hour.
+// Schedule is when to go to sleep and when to get up. The tray menu can move
+// the bedtime or turn it off at any moment, see State.SetSchedule.
 type Schedule struct {
 	On        bool
 	Bed, Wake Clock
@@ -130,6 +129,12 @@ func New(cfg Config) *State {
 
 // Config is the configuration in use.
 func (s *State) Config() Config { return s.cfg }
+
+// SetSchedule changes the schedule while the tool runs; the caller checks it
+// with Validate first. A reminder up when the evening moves away or the
+// bedtime goes off comes down on the next tick, as in the morning. A bedtime
+// that moves makes a new evening, with the long snooze on offer again.
+func (s *State) SetSchedule(sc Schedule) { s.cfg.Schedule = sc }
 
 // Tick advances the clock. here says whether someone is at the screen: it is
 // unlocked and lit. Watching a film touches neither the keyboard nor the

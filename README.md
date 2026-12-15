@@ -37,13 +37,13 @@ leave the keyboard.
   countdown at any moment: tired before the hour, or ready before a 30-minute
   snooze runs out. Once it is done the count starts over, as after any warm-up.
 - **Sends you to bed, if you ask it to.** Give it a bedtime and a wake-up
-  time with `-bed` and `-wake`. Half an hour before bedtime a reminder offers
-  to go to bed (it locks the screen), to snooze for 5 minutes, or to snooze
-  until bedtime, once an evening. From bedtime on it comes back every 5 minutes until the
-  wake-up time, red, with only the 5-minute snooze, and shows how much sleep
-  is left if you go now. Warm-up reminders keep quiet over the night. The
-  tray menu shows the times but cannot change them: an evening that can move
-  its own bedtime always finds one more half hour.
+  time in the installer. Half an hour before bedtime a reminder offers to go
+  to bed (it locks the screen), to snooze for 5 minutes, or to snooze until
+  bedtime, once an evening. From bedtime on it comes back every 5 minutes
+  until the wake-up time, red, with only the 5-minute snooze, and shows how
+  much sleep is left if you go now. Warm-up reminders keep quiet over the
+  night. The Bedtime submenu in the tray moves the bedtime to any half hour
+  from 21:00 to 03:00, or turns the reminder off, at any moment.
 
 | Past ninety minutes | The warm-up | Paused while you use the computer |
 |---|---|---|
@@ -55,13 +55,36 @@ overrides it.
 
 ## Install
 
+### With the installer
+
+Download `sitnag-setup-<version>.exe` from
+[Releases](https://github.com/vusty/sitnag/releases/latest) and run it. It
+installs for your user only, without admin rights, into
+`%LOCALAPPDATA%\Programs\sitnag`, adds Sitnag to the Start menu, offers to
+start it with Windows, asks whether to send you to bed and when, and starts
+it when done. It speaks English or Russian.
+
+The installer is not signed, so the first time Windows stops it with "Windows
+protected your PC": choose "More info", then "Run anyway". `/VERYSILENT`
+installs without a single question.
+
+Run a newer installer over an older version, installed by the installer or by
+hand as below, and it closes the running Sitnag, replaces it and starts it
+again, with the settings stored for autostart kept.
+
+To uninstall, go to Settings > Apps > Installed apps. The log, the history,
+the bedtime and the state of the evening stay in `%LOCALAPPDATA%\sitnag`;
+delete the folder to remove them too.
+
+### By hand
+
 Build it from source, or download `sitnag.exe` from
 [Releases](https://github.com/vusty/sitnag/releases). The exe is not signed,
 so building it yourself is the better option. Every step below is a command,
 so a coding agent with shell access can do it too: "install Sitnag from
 github.com/vusty/sitnag following its README".
 
-### Build from source
+#### Build from source
 
 You need Windows 10 or 11 (x64), [Go](https://go.dev/dl/) 1.27 or newer, and
 git. In PowerShell:
@@ -85,7 +108,7 @@ From Linux, macOS or WSL the same binary cross-compiles, no cgo involved:
 GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w" -o sitnag.exe .
 ```
 
-### Or download it
+#### Or download it
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\Programs\sitnag"
@@ -94,33 +117,37 @@ Invoke-WebRequest https://github.com/vusty/sitnag/releases/latest/download/sitna
 Unblock-File "$dir\sitnag.exe"
 ```
 
-### Start it with Windows
+#### Start it with Windows
 
 ```powershell
 $dir = "$env:LOCALAPPDATA\Programs\sitnag"
-$log = "$env:LOCALAPPDATA\sitnag\sitnag.log"
-& "$dir\sitnag.exe" autostart on -log $log | Out-Host
-Start-Process "$dir\sitnag.exe" -ArgumentList "run", "-log", $log
+& "$dir\sitnag.exe" autostart on -log "$env:LOCALAPPDATA\sitnag\sitnag.log" | Out-Host
+Start-Process "$dir\sitnag.exe"
 ```
 
 A chair appears in the tray. Hover over it to see how long you have been
 sitting. The log is the only way to see afterwards what it decided and when.
 
-### Uninstall
+Started without arguments, by a double click or from the Start menu, Sitnag
+runs with the flags stored for autostart, or with the log in
+`%LOCALAPPDATA%\sitnag\sitnag.log` if none are stored.
+
+#### Uninstall
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\sitnag\sitnag.exe" autostart off | Out-Host
 ```
 
 Then choose Quit in the tray menu and delete `%LOCALAPPDATA%\Programs\sitnag`
-and `%LOCALAPPDATA%\sitnag`, the folder with the log, the history and the
-state of the evening.
+and `%LOCALAPPDATA%\sitnag`, the folder with the log, the history, the
+bedtime and the state of the evening.
 
 ## Settings
 
 All settings are flags of `run`. Anything after `autostart on` is stored and
 passed to `run` at logon, so to change a setting run `autostart on` again with
-the new flags, then restart Sitnag from the tray.
+the new flags, then choose Quit in the tray menu and start Sitnag again from
+the Start menu or with a double click: it picks up the new flags.
 
 | Flag | Default | What it sets |
 |---|---|---|
@@ -131,8 +158,8 @@ the new flags, then restart Sitnag from the tray.
 | `-grace` | `3s` | input that goes on this long pauses the warm-up |
 | `-busy` | `5s` | a paused warm-up goes on after this long without input |
 | `-short`, `-long` | `5m`, `30m` | the two snoozes; the short one also puts off a running warm-up |
-| `-bed` | none | bedtime as `hh:mm`, such as `00:30`; without it there is no bedtime reminder |
-| `-wake` | `07:00` | wake-up as `hh:mm`: the bedtime reminder stops then |
+| `-bed` | none | bedtime as `hh:mm`, such as `00:30`; without it there is no bedtime reminder. Only until the installer or the tray sets one, see below |
+| `-wake` | `07:00` | wake-up as `hh:mm`: the bedtime reminder stops then. The same |
 | `-lang` | `auto` | `auto`, `en` or `ru` |
 | `-log` | none | append a log of decisions to this file |
 | `-history` | `%LOCALAPPDATA%\sitnag\history.jsonl` | append the history of events to this file; `-history=` turns it off |
@@ -143,15 +170,19 @@ For example, a reminder every 45 minutes:
 & "$env:LOCALAPPDATA\Programs\sitnag\sitnag.exe" autostart on -remind 45m -limit 75m -log "$env:LOCALAPPDATA\sitnag\sitnag.log" | Out-Host
 ```
 
-Bedtime at half past midnight, up at nine:
+The bedtime the installer or the tray sets is kept in
+`%LOCALAPPDATA%\sitnag\bedtime.json`, and once that file is there it wins over
+`-bed` and `-wake`; the installer moves them from the autostart command into
+it. By hand it looks like this:
 
-```powershell
-& "$env:LOCALAPPDATA\Programs\sitnag\sitnag.exe" autostart on -bed 00:30 -wake 09:00 -log "$env:LOCALAPPDATA\sitnag\sitnag.log" | Out-Host
+```json
+{"on": true, "bed": "00:30", "wake": "09:00"}
 ```
 
 The snooze until bedtime, once taken, is kept in
 `%LOCALAPPDATA%\sitnag\evening.json`, so quitting and starting again does not
-hand it back.
+hand it back. Moving the bedtime makes a new evening, with that snooze on
+offer again.
 
 Small values make a quick end-to-end check:
 `sitnag.exe run -remind 15s -limit 45s -break 10s -short 10s -long 30s`.
@@ -217,6 +248,14 @@ scrolling during the warm-up reads as being away.
 
     go test ./internal/...    the decision logic, bedtime, the history and the saved evening; run on any OS
     GOOS=windows go vet ./...
+
+The installer is an [Inno Setup](https://jrsoftware.org/isinfo.php) 7 script,
+`installer/sitnag.iss`, packed around the `sitnag.exe` in the repository root.
+Docker builds it from Linux or WSL; on Windows with Inno Setup installed,
+`iscc /DVersion=0.3.0 installer\sitnag.iss` does the same:
+
+    GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H=windowsgui -s -w" -o sitnag.exe .
+    docker run --rm -v "$PWD:/work" amake/innosetup /DVersion=0.3.0 installer/sitnag.iss
 
 The window paints itself on a gradient: GDI+ draws the shapes, GDI the text.
 To look at every screen without waiting for it, build the render test and

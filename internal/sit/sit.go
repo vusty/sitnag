@@ -79,6 +79,7 @@ type State struct {
 	mode    Mode
 	since   time.Time // start of the current stretch at the computer; zero while away
 	snoozed time.Time // no reminder before this
+	quiet   time.Time // Quiet holds the reminder until this, for one tick
 	owed    bool      // a warm-up was put off: the reminder is due whatever the count says
 	last    time.Time // previous tick, to notice that the machine slept
 
@@ -109,6 +110,8 @@ func (s *State) Tick(now time.Time, idle time.Duration) Event {
 		gap = now.Sub(s.last)
 	}
 	s.last = now
+	held := now.Before(s.quiet)
+	s.quiet = time.Time{}
 
 	if s.mode == Breaking {
 		s.countBreak(now, idle)
@@ -136,7 +139,7 @@ func (s *State) Tick(now time.Time, idle time.Duration) Event {
 	if s.since.IsZero() {
 		s.since = now.Add(-idle)
 	}
-	if s.mode == Working && (s.owed || s.Sitting(now) >= s.cfg.RemindAfter) && !now.Before(s.snoozed) {
+	if s.mode == Working && (s.owed || s.Sitting(now) >= s.cfg.RemindAfter) && !now.Before(s.snoozed) && !held {
 		s.mode = Asking
 		return Ask
 	}
@@ -255,14 +258,14 @@ func (s *State) Snooze(now time.Time, long bool) bool {
 // Quiet keeps the reminder away until the given time without it counting as a
 // snooze: the bedtime reminder has the screen, and a warm-up at night only
 // wakes you up. A reminder already up goes away; a warm-up already running is
-// left to finish. Call it before Tick on every tick it should hold.
+// left to finish. Call it before Tick on every tick it should hold: it holds
+// that one tick, so the quiet ends as soon as the calls stop, such as when the
+// bedtime moves later or is turned off.
 func (s *State) Quiet(until time.Time) {
 	if s.mode == Asking {
 		s.mode = Working
 	}
-	if until.After(s.snoozed) {
-		s.snoozed = until
-	}
+	s.quiet = until
 }
 
 // Mode reports what the tool is doing.
